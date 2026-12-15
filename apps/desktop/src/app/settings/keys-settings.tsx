@@ -189,7 +189,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   // scroll the credential card into view, flash it, and expand it. Only
   // consume keys rendered by this sub-view so a stale Tools/Settings pairing
   // cannot keep trying to mount a target this pane never shows.
-  useDeepLinkHighlight({
+  const linkedKey = useDeepLinkHighlight({
     elementId: credentialElementId,
     onResolve: resolveDeepLink,
     param: 'key',
@@ -199,6 +199,12 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   if (!vars) {
     return <SettingsSkeleton sections={[{ rows: 5 }]} />
   }
+
+  // Voice settings offers the optional call key. Keep an existing override manageable
+  // and old deep links functional without presenting two empty Fish credentials.
+  const visible = entries.filter(
+    ([key, info]) => key !== 'FISH_REALTIME_API_KEY' || info.is_set || key === linkedKey || key === openKey
+  )
 
   const renderCard = (rows: [string, EnvVarInfo][]) => (
     <SettingsCard classicClassName="grid gap-2" className="credential-keys-card">
@@ -254,16 +260,16 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
           </p>
         </>
       )}
-      {entries.length > 0 ? (
+      {visible.length > 0 ? (
         groupBy ? (
-          groupEntries(entries, groupBy).map(([group, rows]) => (
+          groupEntries(visible, groupBy).map(([group, rows]) => (
             <section className="credential-keys-group" key={group}>
               <h4>{group}</h4>
               {renderCard(rows)}
             </section>
           ))
         ) : (
-          renderCard(entries)
+          renderCard(visible)
         )
       ) : redesign ? (
         <EmptyState title={t.settings.keys.empty} />

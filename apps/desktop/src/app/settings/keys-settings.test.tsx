@@ -95,6 +95,30 @@ describe('KeysSettings', () => {
     expect(screen.queryByRole('combobox')).toBeNull()
   })
 
+  it('shows one empty Fish key while preserving direct links to the optional call key', async () => {
+    getEnvVars.mockResolvedValue({
+      FISH_API_KEY: envVar('tool'),
+      FISH_REALTIME_API_KEY: envVar('tool', { advanced: true })
+    })
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=keys']}>
+        <KeysSettings view="tools" />
+        <DeepLinkButton target="FISH_REALTIME_API_KEY" />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('FISH')).toBeTruthy()
+    expect(screen.queryByText('Fish Audio Realtime')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open key' }))
+    await waitFor(() => expect(screen.getByText('Fish Audio Realtime').closest('.setting-field-highlight')).toBeTruthy())
+  })
+
+  it('keeps a configured Fish call key visible for removal', async () => {
+    getEnvVars.mockResolvedValue({ FISH_REALTIME_API_KEY: envVar('tool', { advanced: true, is_set: true }) })
+    await renderKeysSettings('tools')
+    expect(screen.getByText('Fish Audio Realtime')).toBeTruthy()
+  })
+
   it('lists settings rows and excludes tools / channel-managed credentials', async () => {
     getEnvVars.mockResolvedValue({
       API_SERVER_TOKEN: envVar('setting', { description: 'Protect the local API server.' }),

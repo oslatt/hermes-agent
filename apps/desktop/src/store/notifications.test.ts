@@ -199,6 +199,30 @@ test.each([
   expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
 })
 
+test.each(['FISH_REALTIME_API_KEY', 'FISH_API_KEY'])(
+  'rejected %s opens Fish Audio setup for the agent and connection that started the call',
+  key => {
+    const message = 'Fish Audio could not start a call with this key.'
+    notifyError(liveKeyRejection(message, key), 'Failed to start', {
+      keyOwner: { connectionId: 'remote', profile: 'studio' }
+    })
+    const toast = $notifications.get()[0]
+    expect(toast?.message).toBe(message)
+    expect(toast?.action?.label).toBe(en.composer.voiceEngineFishLiveNeedsKey)
+    toast?.action?.onClick()
+    const url = new URL($routeRequest.get()!.path, 'app://hermes')
+    expect(url.pathname).toBe('/settings')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agentProfile: 'studio',
+      connection: 'remote',
+      page: 'conversation',
+      panel: 'settings',
+      tab: 'config:voice',
+      voiceAccess: 'fish-live'
+    })
+  }
+)
+
 test('a rejected key set in config.yaml keeps its sentence and offers no Keys action', () => {
   const message =
     'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace voice.elevenlabs_live.api_key in config.yaml.'

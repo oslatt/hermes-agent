@@ -8,7 +8,7 @@ import type { RealtimeSocketEngine } from './realtime-socket-vendors'
 import type { VoiceLiveHandlers } from './voice-live'
 import { clearLiveGrants } from './voice-live-grant'
 
-// What the realtime-socket adapter (Grok Voice, ElevenLabs) puts on the wire: the
+// What the realtime-socket adapter (Grok Voice, ElevenLabs, Fish) puts on the wire: the
 // server-built session.update verbatim (that is where the delegation policy and
 // tools travel), the greeting, completed tool calls turned into Hermes
 // delegations, and Hermes' reply spoken one sentence per response.
@@ -81,6 +81,9 @@ async function connect(h = handlers(), engine: RealtimeSocketEngine = 'grok-live
   await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
   const socket = FakeSocket.instances[0]
   socket.open()
+  if (engine === 'fish-live') {
+    socket.receive({ type: 'session.updated' })
+  }
   await started
 
   return { h, session, socket }
@@ -955,6 +958,93 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_000 })
     await started
     expect(session.connected).toBe(false)
+  })
+})
+
+describe('RealtimeSocketLiveSession (Fish Audio Realtime)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    installApi('')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('buffers the first words until Fish accepts the Hermes persona and tools', async () => {
+    const rig = micRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+    const session = new RealtimeSocketLiveSession('fish-live', handlers())
+    const started = session.start([])
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    socket.receive({ type: 'session.created' })
+    rig.hear(0.3, 0.3)
+    expect(socket.sent).toEqual([SESSION_UPDATE])
+    socket.receive({ type: 'session.updated' })
+    await started
+    expect(sentPeaks(socket)[0]).toBeGreaterThan(0)
+    session.close()
+  })
+
+  it('closes the default session when Fish rejects the update', async () => {
+    const session = new RealtimeSocketLiveSession('fish-live', handlers())
+    const started = session.start([])
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    socket.receive({ error: { message: 'Unknown voice' }, type: 'error' })
+    await expect(started).rejects.toThrow('Unknown voice')
+    expect(socket.readyState).toBe(3)
+    expect(session.connected).toBe(false)
+  })
+
+  it.each([
+    [4002, 'spend_limit'],
+    [1012, 'connection_lost']
+  ] as const)('keeps the explicit close reason for %i even at the call cap', async (code, reason) => {
+    const { socket, h } = await connect(handlers(), 'fish-live')
+    vi.advanceTimersByTime(1_800_000)
+    socket.onclose?.({ code })
+    expect(h.onClosed).toHaveBeenCalledWith(reason, expect.any(Number))
+  })
+
+  it('falls back to tool arguments after a timeout or failure without giving late words to the next turn', async () => {
+    const { session, socket, h } = await connect(handlers(), 'fish-live')
+    const ask = (id: string) => {
+      socket.receive({ item_id: id, type: 'input_audio_buffer.speech_started' })
+      socket.receive({ item_id: id, type: 'input_audio_buffer.speech_stopped' })
+      socket.receive({ response: { id: `resp_${id}` }, type: 'response.created' })
+      finishCall(socket, { args: { request: `Request ${id}` }, callId: id, name: 'ask_hermes' })
+    }
+
+    ask('one')
+    expect(h.onDelegation).not.toHaveBeenCalled()
+    expect(socket.sent.at(-1)).toMatchObject({ item: { call_id: 'one', type: 'function_call_output' } })
+    vi.advanceTimersByTime(500)
+    expect(h.onDelegation).toHaveBeenCalledWith('one', [], { action: 'ask', request: 'Request one' })
+    ask('two')
+    socket.receive({
+      item_id: 'one',
+      transcript: 'First request',
+      type: 'conversation.item.input_audio_transcription.completed'
+    })
+    expect(h.onDelegation).toHaveBeenCalledTimes(1)
+    socket.receive({ item_id: 'two', type: 'conversation.item.input_audio_transcription.failed' })
+    expect(h.onDelegation).toHaveBeenCalledWith('two', [], { action: 'ask', request: 'Request two' })
+    ask('three')
+    socket.receive({ item_id: 'three', transcript: '', type: 'conversation.item.input_audio_transcription.completed' })
+    expect(h.onDelegation).toHaveBeenCalledWith('three', [], { action: 'ask', request: 'Request three' })
+    expect(session.userWordsSettled()).toBe(false)
+    ask('four')
+    session.close()
+    vi.advanceTimersByTime(500)
+    expect(h.onDelegation).toHaveBeenCalledTimes(3)
   })
 })
 

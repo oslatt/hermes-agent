@@ -204,6 +204,13 @@ describe('autoFallbackMode', () => {
     voice: ''
   }
 
+  it.each(['fish-live', 'elevenlabs-live'] as const)('keeps %s opt-in after Auto exhausts its choices', mode => {
+    const engines = { 'grok-live': ready, [mode]: ready }
+
+    expect(autoFallbackMode(status('grok-live', { engines, selected: 'auto' }), ['grok-live'])).toBe('chained')
+    expect(liveEngineToStart(status(mode, { engines }))).toBe(mode)
+  })
+
   it('moves Auto onto the next engine that can start, GPT-Live on Nous credits included', () => {
     expect(
       autoFallbackMode(

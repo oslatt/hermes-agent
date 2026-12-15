@@ -8,6 +8,7 @@ account and, under ``auto``, mount the wrong engine.
 
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
@@ -18,7 +19,7 @@ from starlette.testclient import TestClient
 DEFAULT_OPENAI = "sk-default-only-0001"
 B_XAI = "xai-b-only-0002"
 _VENDOR_KEYS = ("OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY", "XAI_API_KEY", "GEMINI_LIVE_API_KEY",
-                "GEMINI_API_KEY", "GOOGLE_API_KEY")
+                "GEMINI_API_KEY", "GOOGLE_API_KEY", "FISH_REALTIME_API_KEY", "FISH_API_KEY")
 
 
 @pytest.fixture
@@ -97,8 +98,147 @@ def test_session_mints_with_the_talked_to_profiles_key(client, monkeypatch):
     assert bearers == [f"Bearer {B_XAI}"]
 
 
+def test_fish_mints_with_each_profiles_own_key_and_voice(client, two_profiles, monkeypatch):
+    """A dedicated launch key must not override a secondary profile's shared key or saved voice."""
+    from speech.voice import fish_live
+
+    root, b = two_profiles
+    (root / ".env").write_text("FISH_REALTIME_API_KEY=default-live\nFISH_API_KEY=default-speech\n")
+    (b / ".env").write_text("FISH_API_KEY=b-speech\n")
+    saved, explicit = "a" * 32, "b" * 32
+    (b / "config.yaml").write_text(
+        f"tts:\n  fish-audio:\n    voice: {saved}\n"
+        "voice:\n  voice_chat_mode: fish-live\n  fish_live:\n    language: en-GB\n    instructions: Speak slowly.\n"
+    )
+    (root / "config.yaml").write_text(
+        f"tts:\n  fish-audio:\n    voice: {saved}\nvoice:\n  fish_live:\n    voice: {explicit}\n"
+    )
+    monkeypatch.setenv("FISH_REALTIME_API_KEY", "default-live")
+    bearers = []
+
+    def mint(req, timeout):
+        bearers.append(req.get_header("Authorization"))
+        return io.BytesIO(b'{"token":"ek-fish-test"}')
+
+    monkeypatch.setattr(fish_live, "open_tls_or_loopback_url", mint)
+    status = client.get("/api/audio/voice-live/status?profile=b")
+    assert (status.json()["mode"], status.json()["voice"]) == ("fish-live", saved)
+    assert not bearers and "b-speech" not in status.text
+
+    theirs = client.post("/api/audio/voice-live/session?profile=b", json={"engine": "fish-live"})
+    ours = client.post("/api/audio/voice-live/session", json={"engine": "fish-live"})
+    assert (theirs.status_code, ours.status_code) == (200, 200)
+    assert bearers == ["Bearer b-speech", "Bearer default-live"]
+    assert "b-speech" not in theirs.text and "default-live" not in ours.text
+    session = theirs.json()["session_update"]["session"]
+    assert session["audio"]["output"]["voice"] == saved
+    assert session["fish"]["language"] == "en-GB"
+    assert "Speak slowly." in session["instructions"]
+    assert ours.json()["session_update"]["session"]["audio"]["output"]["voice"] == explicit
+
+    # Selecting a different voice in the plugin affects the next call without restarting Desktop.
+    config = b / "config.yaml"
+    changed = "c" * 32
+    config.write_text(config.read_text().replace(saved, changed))
+    next_call = client.post("/api/audio/voice-live/session?profile=b", json={"engine": "fish-live"})
+    assert next_call.status_code == 200
+    assert next_call.json()["session_update"]["session"]["audio"]["output"]["voice"] == changed
+    assert bearers[-1] == "Bearer b-speech"
+
+
 def test_session_route_rejects_an_unknown_engine(client):
     assert client.post("/api/audio/voice-live/session", json={"engine": "carrier-pigeon"}).status_code == 400
+
+
+def test_check_fish_access_uses_only_the_requested_profiles_key_and_never_saves(client, two_profiles, monkeypatch):
+    from speech.voice import fish_live
+
+    root, b = two_profiles
+    (root / ".env").write_text("FISH_API_KEY=launch-key\n")
+    saved = "FISH_API_KEY=b-shared\nFISH_REALTIME_API_KEY=b-calls\n"
+    (b / ".env").write_text(saved)
+    monkeypatch.setenv("FISH_API_KEY", "launch-key")
+    requests = []
+
+    def check(self, request, *, timeout):
+        requests.append(request)
+        return io.BytesIO(json.dumps({
+            "key_type": "scoped", "effective_scopes": ["tokens:mint", "realtime:write"],
+            "name": "sensitive", "spend_remaining_usd": "12345",
+        }).encode())
+
+    monkeypatch.setattr(fish_live.urllib.request.OpenerDirector, "open", check)
+    status = client.get("/api/audio/voice-live/status?profile=b").json()["engines"]["fish-live"]
+    assert status["credentials"]["fish_shared"] and status["credentials"]["fish_calls"]
+    assert not requests
+
+    path = "/api/audio/voice-live/fish/check"
+    for query, body, source in [
+        ("?profile=b", {}, "calls"),
+        ("?profile=b", {"shared": True}, "shared"),
+        ("?profile=b", {"key": "new-candidate"}, "candidate"),
+        ("", {}, "shared"),
+    ]:
+        response = client.post(path + query, json=body)
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "status": "ready", "missing": [], "source": source}
+    assert (b / ".env").read_text() == saved
+    assert [req.get_header("Authorization") for req in requests] == [
+        "Bearer b-calls", "Bearer b-shared", "Bearer new-candidate", "Bearer launch-key",
+    ]
+    assert all(req.full_url == "https://api.fish.audio/apikey/self" and req.get_method() == "GET"
+               and not req.data for req in requests)
+
+
+def test_fish_access_tracks_desktop_key_writes_and_removal_in_one_profile(client, two_profiles, monkeypatch):
+    from speech.voice import fish_live
+
+    root, _ = two_profiles
+    original = (root / ".env").read_text()
+    seen = []
+
+    def inspect(key):
+        seen.append(key)
+        return "ready", []
+
+    monkeypatch.setattr(fish_live, "_check_key", inspect)
+    env = "/api/env?profile=b"
+    check = "/api/audio/voice-live/fish/check?profile=b"
+    for name, value, source in [
+        ("FISH_API_KEY", "saved-shared", "shared"),
+        ("FISH_REALTIME_API_KEY", "saved-calls", "calls"),
+    ]:
+        assert client.put(env, json={"key": name, "value": value}).json()["ok"]
+        assert client.post(check, json={}).json()["source"] == source
+    assert client.post(check, json={"shared": True}).json()["source"] == "shared"
+    assert client.request("DELETE", env, json={"key": "FISH_REALTIME_API_KEY"}).json()["ok"]
+    assert client.post(check, json={}).json()["source"] == "shared"
+    assert seen == ["saved-shared", "saved-calls", "saved-shared", "saved-shared"]
+    assert (root / ".env").read_text() == original
+    assert client.post("/api/audio/voice-live/fish/check", json={}).json()["status"] == "missing"
+
+
+def test_fish_key_check_rejects_malformed_input_without_echoing_or_using_saved_key(client, monkeypatch):
+    from speech.voice import fish_live
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A missing or malformed key must never make a request")
+
+    monkeypatch.setattr(fish_live.urllib.request.OpenerDirector, "open", unexpected)
+    path = "/api/audio/voice-live/fish/check"
+    assert client.post(path, json={}).json() == {"ok": True, "status": "missing", "missing": [], "source": None}
+    monkeypatch.setenv("FISH_API_KEY", "existing-key")
+    for body in (["sensitive"], {"key": ["sensitive"]}, {"key": "sensitive", "shared": True},
+                 {"key": None}, {"shared": "sensitive"}, {"value": "sensitive"}):
+        response = client.post(path, json=body)
+        assert response.status_code == 400
+        assert "sensitive" not in response.text
+    broken = client.post(path, content=b'{"key": "sensitive')
+    assert broken.status_code == 400 and "sensitive" not in broken.text
+    for key in ("", "sensitive\r\nAuth: 1", "sensitive secret", "sensitive\x00",
+                "sensitive\n", " sensitive", "ek-fish-sensitive", "sensitive" * 300):
+        response = client.post(path, json={"key": key})
+        assert response.json() == {"ok": True, "status": "invalid", "missing": [], "source": "candidate"}
 
 
 def test_release_route_runs_under_the_talked_to_profile(client, two_profiles, monkeypatch):

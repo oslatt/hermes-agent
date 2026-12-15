@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { pluginSettingsRouteHref } from '@/contrib/settings-pages'
 import { en } from '@/i18n/en'
+import { fishAccessTarget } from '@/lib/api-keys-target'
 import { queryClient } from '@/lib/query-client'
 import { $agentPlugins, $agentPluginsStatus } from '@/store/agent-plugins'
 import type * as GatewayStore from '@/store/gateway'
@@ -237,6 +238,53 @@ it.each(['', '&connection=beta'])(
     expect(screen.queryByText('Who it is')).toBeNull()
   }
 )
+
+it.each([true, false])('focuses Fish setup for the requested agent after status loads, redesign=%s', async redesigned => {
+  $shellChoice.set(redesigned)
+  $settingsScopeOverride.set('other')
+  const owner = { connectionId: 'beta', profile: 'studio' }
+  const status = Promise.withResolvers<Record<string, unknown>>()
+  const path = '/api/audio/voice-live/status'
+
+  api.mockImplementation(async request => {
+    if (request.path === '/api/config') {
+      return { voice: { voice_chat_mode: 'chained' } }
+    }
+    if (request.path === '/api/config/schema') {
+      return { fields: { 'voice.voice_chat_mode': { type: 'select', options: ['chained', 'fish-live'] } } }
+    }
+
+    return request.path === path ? status.promise : defaultApi(request)
+  })
+  mount(fishAccessTarget(owner))
+
+  await waitFor(() => expect(api).toHaveBeenCalledWith(expect.objectContaining({ ...owner, path })))
+  expect(screen.getByTestId('location').textContent).toContain('voiceAccess=fish-live')
+  status.resolve({
+    ok: true,
+    mode: 'chained',
+    engines: { 'fish-live': { credentials: { api_key: false, fish_calls: false, fish_shared: false } } }
+  })
+
+  await waitFor(() => expect(window.document.activeElement?.getAttribute('data-engine')).toBe('fish-live'))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('voiceAccess='))
+  const current = new URL(screen.getByTestId('location').textContent!, 'app://hermes')
+  if (redesigned) {
+    expect(current.searchParams.get('connection')).toBe(owner.connectionId)
+    expect(current.searchParams.get('agentProfile')).toBe(owner.profile)
+    expect($settingsScopeOverride.get()).toBe('other')
+  } else {
+    expect(current.searchParams.get('agentProfile')).toBeNull()
+    expect($settingsScopeOverride.get()).toBe(owner.profile)
+  }
+})
+
+it('keeps Classic from opening Fish setup for a namesake on another gateway', async () => {
+  $shellChoice.set(false)
+  mount(fishAccessTarget({ connectionId: 'alpha', profile: 'default' }))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/^\/profiles(\?|$)/))
+  expect(api.mock.calls.some(([request]) => request.path === '/api/audio/voice-live/status')).toBe(false)
+})
 
 it('sends the classic shell from an agent-only route to the Profiles page', async () => {
   $shellChoice.set(false)

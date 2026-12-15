@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
 import { clearPendingProviderOAuth, closeManualOnboarding, peekPendingProviderOAuth } from '@/store/onboarding'
+import { $routeRequest } from '@/store/recovery-requests'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import { LiveVoiceAccess } from './live-voice-access'
+import { SettingsOwnerContext } from './profile-scope'
 
 const engine = (credentials: { apiKey: boolean; subscription: boolean }) => ({
   available: credentials.apiKey || credentials.subscription,
@@ -109,6 +111,35 @@ describe('LiveVoiceAccess', () => {
     ).toBeTruthy()
     fireEvent.click(grok.getByRole('button', { name: 'Sign in with xAI' }))
     expect(peekPendingProviderOAuth()).toBe('xai-oauth')
+  })
+
+  it('keeps the same agent’s Keys page reachable on a gateway without the Fish access check', async () => {
+    const owner = { connectionId: 'remote', profile: 'studio' }
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce({
+      ...status,
+      engines: { 'fish-live': engine({ apiKey: true, subscription: false }) },
+      mode: 'fish-live',
+      selected: 'fish-live'
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SettingsOwnerContext.Provider value={owner}>
+          <LiveVoiceAccess authFor={() => undefined} onAuthChange={vi.fn()} />
+        </SettingsOwnerContext.Provider>
+      </I18nProvider>
+    )
+
+    const fish = await row('fish-live')
+    expect(fetchVoiceLiveStatus).toHaveBeenCalledWith(owner)
+    expect(fish.getByText('Key found')).toBeTruthy()
+    expect(fish.getByText('Update the Hermes backend to check Fish Audio access here.')).toBeTruthy()
+    expect(fish.queryByRole('button', { name: 'Check access' })).toBeNull()
+    expect(fish.getByText(/including silence/)).toBeTruthy()
+    expect(fish.queryByRole('combobox')).toBeNull()
+    fireEvent.click(fish.getByRole('button', { name: 'Open Keys' }))
+    expect($routeRequest.get()?.path).toBe(
+      '/settings?tab=keys&key=FISH_REALTIME_API_KEY&agentProfile=studio&panel=settings&connection=remote'
+    )
   })
 
   it('offers each key-only engine no subscription choice, naming that engine and its own key', async () => {

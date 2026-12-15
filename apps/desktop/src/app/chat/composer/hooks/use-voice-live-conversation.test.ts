@@ -213,6 +213,15 @@ describe('Voice-live toast copy', () => {
     expect($notifications.get()[0].message).toBe('quota_exhausted (12s)')
   })
 
+  it('explains a spend limit without offering another paid call', async () => {
+    const handlers = await openSession({ onReconnect: vi.fn() })
+    act(() => handlers.onClosed('spend_limit', 27))
+
+    const [ended] = $notifications.get()
+    expect(ended.message).toBe(`${voice.liveEndedSpendLimit} (27s)`)
+    expect(ended.action).toBeUndefined()
+  })
+
   it('names the service session limit and offers to call again after an end the service caused', async () => {
     const onReconnect = vi.fn()
     let handlers = await openSession({ onReconnect })

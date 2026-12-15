@@ -194,14 +194,16 @@ def rejects_key(status: int, body: str) -> bool:
 class KeyRejected(RuntimeError):
     """A vendor refused the API key: the vendor's reason and the one place to replace it.
 
-    ``key`` is that place (the env var the key was read from, or its ``voice.*`` config path); the
+    ``key`` is that place (the env var to set, or its ``voice.*`` config path). The
     dashboard route hands it to Desktop, whose Keys action opens that row."""
 
-    def __init__(self, engine: str, vendor: str, status: int, reason: str, key: str):
+    def __init__(self, engine: str, vendor: str, status: int, reason: str, key: str, *,
+                 recovery: str = ""):
         # The first sentence: OpenAI's goes on to "You can find your API key at <url>".
         said = re.split(r"(?<=[.!?])\s", reason.strip(), maxsplit=1)[0].rstrip(".")
         where = f"{key} in config.yaml" if key.startswith("voice.") else f"your {vendor} API key ({key}) in {KEYS_PAGE}"
-        super().__init__(f"{engine}: {vendor} rejected the API key ({status}: {said}). Replace {where}.")
+        action = recovery or f"Replace {where}."
+        super().__init__(f"{engine}: {vendor} rejected the API key ({status}: {said}). {action}")
         self.key = key
 
 

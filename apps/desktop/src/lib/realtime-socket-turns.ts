@@ -104,7 +104,7 @@ export class ResponseTurns {
     }
   }
 
-  responseDone(responseId: string): void {
+  responseDone(responseId: string, autoContinues = false): void {
     if (this.userTurn === 'answering' && (!this.answerResponseId || responseId === this.answerResponseId)) {
       this.userTurn = 'idle'
     }
@@ -118,7 +118,13 @@ export class ResponseTurns {
       return
     }
 
-    this.releaseSlot()
+    // Fish starts the next response itself after the tool outputs. A fast Hermes result sent
+    // between done and created would be ignored or mistaken for the voice's acknowledgement.
+    if (autoContinues && !this.userSpeaking) {
+      this.reserveSlot()
+    } else {
+      this.releaseSlot()
+    }
   }
 
   userSpeechStarted(): void {
